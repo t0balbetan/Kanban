@@ -633,6 +633,8 @@ export class BoardDetail {
       error: () => this.dialogError.set('No se pudo eliminar la tarjeta'),
     });
   }
+
+   // ---------- Arrastrar y soltar ----------
   protected onDragStarted(): void {
     this.suppressClick = true;
   }
