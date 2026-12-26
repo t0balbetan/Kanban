@@ -39,3 +39,13 @@ export interface Card {
   dueDate: string | null;
   columnId: number;
 }
+
+export interface KanbanColumn extends Column {
+  cards: Card[];
+}
+
+export interface CardPayload {
+  title: string;
+  description: string | null;
+  dueDate: string | null;
+}
