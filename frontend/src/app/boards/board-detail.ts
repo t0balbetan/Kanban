@@ -10,10 +10,11 @@ import { BoardService } from '../core/board.service';
 import { CardService } from '../core/card.service';
 import { ColumnService } from '../core/column.service';
 import { Board, Card, CardPayload, KanbanColumn } from '../core/models';
+import { CdkDrag, CdkDragDrop, CdkDropList, CdkDropListGroup } from '@angular/cdk/drag-drop';
 
 @Component({
   selector: 'app-board-detail',
-  imports: [ReactiveFormsModule, RouterLink, DatePipe],
+  imports: [ReactiveFormsModule, RouterLink, DatePipe, CdkDropListGroup, CdkDropList, CdkDrag],
   host: { '(document:keydown.escape)': 'closeCard()' },
   template: `
     <header class="top">
@@ -35,7 +36,7 @@ import { Board, Card, CardPayload, KanbanColumn } from '../core/models';
         <p class="error banner">{{ actionError() }}</p>
       }
 
-      <main class="board">
+      <main class="board" cdkDropListGroup>
         @for (column of columns(); track column.id) {
           <section class="column">
             @if (editingColumnId() === column.id) {
@@ -48,7 +49,9 @@ import { Board, Card, CardPayload, KanbanColumn } from '../core/models';
               </form>
             } @else {
               <div class="col-head">
-                <h2>{{ column.name }} <small>{{ column.cards.length }}</small></h2>
+                <h2>
+                  {{ column.name }} <small>{{ column.cards.length }}</small>
+                </h2>
                 <div class="col-actions">
                   <button
                     type="button"
@@ -72,10 +75,19 @@ import { Board, Card, CardPayload, KanbanColumn } from '../core/models';
               </div>
             }
 
-            <ul class="cards">
+            <ul
+              class="cards"
+              cdkDropList
+              [cdkDropListData]="column.id"
+              (cdkDropListDropped)="drop($event)"
+            >
               @for (card of column.cards; track card.id) {
                 <li
                   class="card"
+                  cdkDrag
+                  [cdkDragData]="card"
+                  (cdkDragStarted)="onDragStarted()"
+                  (cdkDragEnded)="onDragEnded()"
                   tabindex="0"
                   role="button"
                   (click)="openCard(card)"
@@ -231,13 +243,17 @@ import { Board, Card, CardPayload, KanbanColumn } from '../core/models';
       display: flex;
       flex-direction: column;
       gap: 0.5rem;
+      min-height: 2.5rem;
+    }
+    .cards.cdk-drop-list-dragging .card:not(.cdk-drag-placeholder) {
+      transition: transform 200ms cubic-bezier(0, 0, 0.2, 1);
     }
     .card {
       padding: 0.6rem 0.75rem;
       background: var(--surface);
       border-radius: 8px;
       box-shadow: 0 1px 2px rgba(9, 30, 66, 0.25);
-      cursor: pointer;
+      cursor: grab;
     }
     .card:hover,
     .card:focus-visible {
@@ -393,6 +409,7 @@ export class BoardDetail {
   protected readonly editingColumnId = signal<number | null>(null);
   protected readonly selectedCard = signal<Card | null>(null);
   protected readonly dialogError = signal<string | null>(null);
+  private suppressClick = false;
 
   protected readonly columnForm = this.fb.nonNullable.group({
     name: ['', [Validators.required]],
@@ -547,6 +564,9 @@ export class BoardDetail {
   }
 
   protected openCard(card: Card): void {
+    if (this.suppressClick) {
+    return;
+  }
     this.cardEditForm.setValue({
       title: card.title,
       description: card.description ?? '',
@@ -612,5 +632,65 @@ export class BoardDetail {
       },
       error: () => this.dialogError.set('No se pudo eliminar la tarjeta'),
     });
+  }
+  protected onDragStarted(): void {
+    this.suppressClick = true;
+  }
+
+  protected onDragEnded(): void {
+    setTimeout(() => (this.suppressClick = false));
+  }
+
+  protected drop(event: CdkDragDrop<number>): void {
+    const sourceId = event.previousContainer.data;
+    const targetId = event.container.data;
+    const card: Card = event.item.data;
+
+    if (sourceId === targetId && event.previousIndex === event.currentIndex) {
+      return;
+    }
+
+    const previous = this.columns();
+    const next = previous.map((c) => ({ ...c, cards: [...c.cards] }));
+    const source = next.find((c) => c.id === sourceId);
+    const target = next.find((c) => c.id === targetId);
+    if (!source || !target) {
+      return;
+    }
+
+    const [moved] = source.cards.splice(event.previousIndex, 1);
+    target.cards.splice(event.currentIndex, 0, { ...moved, columnId: targetId });
+
+    for (const column of [source, target]) {
+      column.cards = column.cards.map((k, i) => ({ ...k, position: i }));
+    }
+
+    this.columns.set(next);
+    this.actionError.set(null);
+
+    this.cardService.move(card.id, targetId, event.currentIndex).subscribe({
+      error: () => {
+        this.columns.set(previous);
+        this.actionError.set('No se pudo mover la tarjeta. Se restauró su posición anterior.');
+        this.resync();
+      },
+    });
+  }
+
+  private resync(): void {
+    this.columnService
+      .list(this.boardId)
+      .pipe(
+        switchMap((columns) =>
+          columns.length === 0
+            ? of([] as KanbanColumn[])
+            : forkJoin(
+                columns.map((column) =>
+                  this.cardService.list(column.id).pipe(map((cards) => ({ ...column, cards }))),
+                ),
+              ),
+        ),
+      )
+      .subscribe({ next: (columns) => this.columns.set(columns) });
   }
 }
